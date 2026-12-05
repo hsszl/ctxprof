@@ -1,11 +1,22 @@
-name: Release
+name: Build and release
 
 on:
   push:
-    tags: ['v[0-9]*']
+    branches: [main]
+    tags: ['v*']
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v0.1.0
+        type: string
+        required: true
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -26,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           persist-credentials: false
       - name: Test and build
         run: |
@@ -47,6 +59,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,5 +72,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" ctxprof-x64.exe ctxprof-arm64.exe \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          files=(ctxprof-x64.exe ctxprof-arm64.exe)
+          if existing=$(gh release view --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' -- "$RELEASE_TAG"); then
+            for file in "${files[@]}"; do
+              if ! grep -Fxq "$file" <<< "$existing"; then
+                gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" "$file"
+              fi
+            done
+          else
+            gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+              -- "$RELEASE_TAG" "${files[@]}"
+          fi
